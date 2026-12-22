@@ -59,6 +59,8 @@ class UdpSettings:
     TTL: int | None = None  # Sets the time to live for UDP
     Loopback: bool = True  # Sends Messages to loopback
     Adapter: tuple[str | None, int] | None = None  # Listening address
+    DiscoveryRate: int = 0  # Interval in seconds of the discovery announcement task (0 disables it)
+    DiscoveryAddr: tuple[str, int] | None = None  # Address used for discovery announcements
     Url: InitVar[str | None] = None  # Url to generate the addr
 
     def __post_init__(self, Url: str | None) -> None:
@@ -66,6 +68,13 @@ class UdpSettings:
             self.Addr = _url_addr(Url)
         if self.Adapter is None:
             self.Adapter = (None, self.required_addr()[1])
+        if self.DiscoveryAddr is None:
+            self.DiscoveryAddr = ("224.0.2.14", 4840)
+
+    def discovery_address(self) -> tuple[str, int]:
+        # Part 14 7.3.2.1: the default DiscoveryAddress for UDP is the IANA
+        # registered multicast address and port 4840.
+        return self.DiscoveryAddr or ("224.0.2.14", 4840)
 
     def required_addr(self) -> tuple[str, int]:
         if self.Addr is None:
@@ -103,6 +112,10 @@ class UdpSettings:
                     self.Loopback = value.Value
                 if key == "reuse" and value.VariantType == VariantType.Boolean:
                     self.Reuse = value.Value
+                if key == "discovery_rate" and isinstance(value.Value, int):
+                    self.DiscoveryRate = int(value.Value)
+                if key == "discovery_address" and isinstance(value.Value, str):
+                    self.DiscoveryAddr = _url_addr(value.Value)
 
     def get_key_value(self) -> list[KeyValuePair]:
         kvs = []
@@ -110,6 +123,16 @@ class UdpSettings:
             kvs.append(KeyValuePair(QualifiedName("ttl"), Variant.from_python(self.TTL)))
         kvs.append(KeyValuePair(QualifiedName("reuse"), Variant.from_python(self.Reuse)))
         kvs.append(KeyValuePair(QualifiedName("loopback"), Variant.from_python(self.Loopback)))
+        if self.DiscoveryRate:
+            kvs.append(KeyValuePair(QualifiedName("discovery_rate"), Variant.from_python(self.DiscoveryRate)))
+        if self.DiscoveryAddr is not None and self.DiscoveryAddr != ("224.0.2.14", 4840):
+            host, port = self.DiscoveryAddr
+            kvs.append(
+                KeyValuePair(
+                    QualifiedName("discovery_address"),
+                    Variant.from_python(f"opc.udp://{host}:{port}"),
+                )
+            )
         return kvs
 
     def create_socket(
@@ -207,6 +230,10 @@ class OpcUdp(asyncio.DatagramProtocol):
         for msg in msgs:
             logger.debug("Sending UadpMsg %s", msg)
             self.transport.sendto(msg.to_binary(), self.cfg.required_addr())
+
+    def send_uadp_to(self, addr: tuple[str, int], msg: UadpNetworkMessage) -> None:
+        logger.debug("Sending UadpMsg to %s - %s", addr, msg)
+        self.transport.sendto(msg.to_binary(), addr)
 
     def set_receiver(self, receiver: PubSubReceiver) -> None:
         self.receiver = receiver
